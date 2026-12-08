@@ -3,6 +3,7 @@ import { SetupPageComponent } from './pages/setup-page.component';
 import { AutoOpenPageComponent } from './pages/auto-open-page.component';
 import { ViberLinkPageComponent } from './pages/viber-link-page.component';
 import { HistoryPageComponent } from './pages/history-page.component';
+import { HideButtonPageComponent } from './pages/hide-button-page.component';
 
 export const routes: Routes = [
   { path: '', component: SetupPageComponent, title: 'Setup' },
@@ -10,5 +11,6 @@ export const routes: Routes = [
   { path: 'auto-open/:step', component: AutoOpenPageComponent, title: '#51595 Auto open' },
   { path: 'viber-link', component: ViberLinkPageComponent, title: '#72959 Viber link' },
   { path: 'history', component: HistoryPageComponent, title: '#76642 History' },
+  { path: 'hide-button', component: HideButtonPageComponent, title: '#76891 Hide button' },
   { path: '**', redirectTo: '' },
 ];

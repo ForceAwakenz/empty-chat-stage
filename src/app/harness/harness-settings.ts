@@ -6,6 +6,7 @@ export interface HarnessSettings {
   isEmbedded: boolean;
   colorScheme: ColorScheme;
   autoOpen: boolean;
+  initialHideButton: boolean;
   simulateMobile: boolean;
   blockSessionStorage: boolean;
 }
@@ -27,6 +28,7 @@ const DEFAULT_SETTINGS: HarnessSettings = {
   isEmbedded: false,
   colorScheme: 'dark',
   autoOpen: false,
+  initialHideButton: false,
   simulateMobile: false,
   blockSessionStorage: false,
 };
@@ -42,6 +44,11 @@ export function loadSettings(): HarnessSettings {
 
 /** The widget reads settings only at load, so every change needs a full reload. */
 export function applySettingsAndReload(patch: Partial<HarnessSettings>): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...loadSettings(), ...patch }));
+  saveSettings(patch);
   location.reload();
+}
+
+/** Takes effect on the next page load. */
+export function saveSettings(patch: Partial<HarnessSettings>): void {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...loadSettings(), ...patch }));
 }

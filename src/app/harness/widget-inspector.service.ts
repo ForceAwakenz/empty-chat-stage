@@ -6,14 +6,23 @@ export interface MenuLink {
   href: string;
 }
 
+export interface WidgetVisibility {
+  rendered: boolean;
+  chatWindow: boolean;
+  fab: boolean;
+  toast: boolean;
+  unreadCounter: boolean;
+}
+
 export interface WidgetSnapshot {
   isLoaded: boolean;
   messageCount: number | null;
   menuLinks: MenuLink[];
+  visible: WidgetVisibility;
   storage: Record<string, string>;
 }
 
-const LOCAL_KEYS = ['spSubscriberId', 'spLiveChatOpened', 'spToastClosed'];
+const LOCAL_KEYS = ['spSubscriberId', 'spLiveChatOpened', 'spLiveChatWasOpened', 'spToastClosed'];
 const SESSION_KEYS = ['spLiveChatAutoOpenShown'];
 
 /** Reads widget state from its shadow DOM and storage once per second. */
@@ -72,6 +81,13 @@ export class WidgetInspector implements OnDestroy {
       menuLinks: uniqueLinks(
         anchors.map((a) => ({ text: a.textContent?.trim() ?? '', href: a.getAttribute('href') ?? '' })),
       ),
+      visible: {
+        rendered: !!root?.querySelector('.widget-panel'),
+        chatWindow: !!root?.querySelector('.widget-panel.widget-open'),
+        fab: !!root?.querySelector('.widget-fab'),
+        toast: !!root?.querySelector('.widget-toast'),
+        unreadCounter: !!root?.querySelector('.bubble-new-message'),
+      },
       storage: {
         ...Object.fromEntries(LOCAL_KEYS.map((key) => [`local.${key}`, readStorage(() => localStorage, key)])),
         ...Object.fromEntries(SESSION_KEYS.map((key) => [`session.${key}`, readStorage(() => sessionStorage, key)])),

@@ -22,6 +22,7 @@ export function loadWidget(settings: HarnessSettings): void {
       chatPosition: { bottom: '20px' },
       language: 'en',
       autoOpen: settings.autoOpen,
+      initialHideButton: settings.initialHideButton,
     });
   });
 
