@@ -1,5 +1,12 @@
 import { Component, computed, inject } from '@angular/core';
-import { applySettingsAndReload, HarnessSettings, loadSettings, saveSettings } from '../harness/harness-settings';
+import {
+  applySettingsAndReload,
+  HarnessSettings,
+  loadSettings,
+  LOCAL_DEV_LOADER_SRC,
+  saveSettings,
+  STAGE_BOT_ID,
+} from '../harness/harness-settings';
 import { WidgetInspector, WidgetVisibility } from '../harness/widget-inspector.service';
 import { WidgetStatePanelComponent } from '../harness/widget-state-panel.component';
 import { EventLogComponent } from '../harness/event-log.component';
@@ -26,6 +33,11 @@ interface Verdict {
   text: string;
 }
 
+interface SetupIssue {
+  text: string;
+  fix?: { label: string; patch: Partial<HarnessSettings> };
+}
+
 interface StepAction {
   label: string;
   reloads: boolean;
@@ -41,20 +53,20 @@ interface Step {
 
 // Mirrors isLauncherHidden in onlinechats_client src/App.svelte. Edge order matters: linkStyle uses the index.
 const RULE_DIAGRAM = `flowchart LR
-  A{"initialHideButton?"} -->|no| S["Show launcher<br/>(old behavior)"]
-  A -->|yes| B{"Floating mode?"}
-  B -->|"no, embedded"| S
+  A{"Floating mode?"} -->|"no, embedded"| H["Hide launcher<br/>FAB, toasts, counter"]
+  A -->|yes| B{"initialHideButton?"}
+  B -->|no| S["Show launcher<br/>(old behavior)"]
   B -->|yes| C{"wasOpened?<br/>spLiveChatWasOpened"}
   C -->|yes| S
   C -->|no| D{"hasDialog?<br/>messages, unread<br/>or subscriber id"}
   D -->|yes| S
-  D -->|no| H["Hide launcher<br/>FAB, toasts, counter"]`;
+  D -->|no| H`;
 
 const RULE_GATES = [
-  { node: 'A', continues: (input: RuleInput) => input.option, exitEdge: 0, nextEdge: 1 },
-  { node: 'B', continues: (input: RuleInput) => input.floating, exitEdge: 2, nextEdge: 3 },
-  { node: 'C', continues: (input: RuleInput) => !input.wasOpened, exitEdge: 4, nextEdge: 5 },
-  { node: 'D', continues: (input: RuleInput) => !input.hasDialog, exitEdge: 6, nextEdge: 7 },
+  { node: 'A', continues: (input: RuleInput) => input.floating, exitEdge: 0, nextEdge: 1, exitHides: true },
+  { node: 'B', continues: (input: RuleInput) => input.option, exitEdge: 2, nextEdge: 3, exitHides: false },
+  { node: 'C', continues: (input: RuleInput) => !input.wasOpened, exitEdge: 4, nextEdge: 5, exitHides: false },
+  { node: 'D', continues: (input: RuleInput) => !input.hasDialog, exitEdge: 6, nextEdge: 7, exitHides: false },
 ];
 
 const SCENARIO_BASE: Partial<HarnessSettings> = {
@@ -71,7 +83,7 @@ function rulePath(input: RuleInput): RulePath {
     nodes.push(gate.node);
     if (!gate.continues(input)) {
       edges.push(gate.exitEdge);
-      return { nodes: [...nodes, 'S'], edges, hidden: false };
+      return { nodes: [...nodes, gate.exitHides ? 'H' : 'S'], edges, hidden: gate.exitHides };
     }
     edges.push(gate.nextEdge);
   }
@@ -87,16 +99,49 @@ function highlightedDiagram(path: RulePath): string {
   ].join('\n');
 }
 
-function launcherVerdict(input: RuleInput, expectHidden: boolean, visible: WidgetVisibility): Verdict {
-  if (!visible.rendered) {
+// The widget renders about 1s after load; warn about a missing widget only after this.
+const RENDER_GRACE_MS = 5000;
+
+const USE_LOCAL_DEV = {
+  label: 'Use Local dev + stage bot',
+  patch: { loaderSrc: LOCAL_DEV_LOADER_SRC, botId: STAGE_BOT_ID },
+};
+
+function setupIssue(settings: HarnessSettings, rendered: boolean, msSinceLoad: number): SetupIssue | null {
+  if (settings.loaderSrc !== LOCAL_DEV_LOADER_SRC) {
     return {
-      state: 'wait',
-      expected: 'widget on the page',
-      text: 'Widget did not render. Local dev reads bot config from stage: set a stage bot ID on Setup, e.g. 691607822999db18700b52a0.',
+      text: 'This widget build does not include #76891 yet. The option has no effect, so a PASS here proves nothing.',
+      fix: USE_LOCAL_DEV,
     };
   }
+  if (rendered || msSinceLoad < RENDER_GRACE_MS) return null;
+  if (settings.botId !== STAGE_BOT_ID) {
+    return {
+      text: `Widget did not render. Local dev reads bot config from the stage backend, which does not know bot ${settings.botId}.`,
+      fix: USE_LOCAL_DEV,
+    };
+  }
+  if (location.hostname !== 'localhost') {
+    return {
+      text: 'Widget did not render. Chrome blocks this site from loading localhost: allow "Local network access" in site settings (icon left of the address bar), then reload.',
+    };
+  }
+  return { text: 'Widget did not render. Run yarn dev in onlinechats_client: it serves the widget on :8000.' };
+}
+
+function launcherVerdict(input: RuleInput, expectHidden: boolean, visible: WidgetVisibility): Verdict {
+  if (!visible.rendered) {
+    return { state: 'wait', expected: 'widget on the page', text: 'Widget has not rendered yet.' };
+  }
+  const leaked = [
+    visible.fab && 'floating button',
+    visible.toast && 'toast',
+    visible.unreadCounter && 'unread counter',
+  ].filter(Boolean);
   if (!input.floating) {
-    return { state: 'pass', expected: 'embedded chat, option ignored', text: 'Embedded chat rendered.' };
+    return leaked.length
+      ? { state: 'fail', expected: 'embedded chat, no launcher', text: `Visible: ${leaked.join(', ')}.` }
+      : { state: 'pass', expected: 'embedded chat, no launcher', text: 'No round button, toast or counter.' };
   }
   if (visible.chatWindow) {
     return {
@@ -110,11 +155,6 @@ function launcherVerdict(input: RuleInput, expectHidden: boolean, visible: Widge
       ? { state: 'pass', expected: 'floating button visible', text: 'Floating button is visible.' }
       : { state: 'fail', expected: 'floating button visible', text: 'Floating button is hidden.' };
   }
-  const leaked = [
-    visible.fab && 'floating button',
-    visible.toast && 'toast',
-    visible.unreadCounter && 'unread counter',
-  ].filter(Boolean);
   return leaked.length
     ? { state: 'fail', expected: 'launcher hidden', text: `Visible: ${leaked.join(', ')}.` }
     : { state: 'pass', expected: 'launcher hidden', text: 'No floating button, toast or counter.' };
@@ -127,11 +167,21 @@ function launcherVerdict(input: RuleInput, expectHidden: boolean, visible: Widge
   template: `
     <h1>#76891: hide floating button until first open</h1>
     <p class="lead">
-      With <code>initialHideButton: true</code> the widget hides its launcher (floating button, toasts, unread counter)
-      until the visitor opens the chat once. The site opens the chat with its own button through
-      <code>sp.liveChat.open()</code>.
+      With <code>initialHideButton: true</code> the floating widget hides its launcher (floating button, toasts, unread
+      counter) until the visitor opens the chat once or has a dialog. The site opens the chat with its own button
+      through <code>sp.liveChat.open()</code>. Embedded mode never shows a launcher: <code>close()</code> only empties
+      the embed.
     </p>
     <p class="muted">Branch <code>ft-76891-lc-widget-option-hide-floating-button</code></p>
+
+    @if (setupIssue(); as issue) {
+      <div class="setup-issue" role="alert">
+        <span>{{ issue.text }}</span>
+        @if (issue.fix; as fix) {
+          <button (click)="applyFix(fix.patch)">↻ {{ fix.label }}</button>
+        }
+      </div>
+    }
 
     <div [class]="'result is-' + verdict().state" role="status">
       <span class="badge">{{ verdict().state === 'wait' ? 'WAIT' : verdict().state.toUpperCase() }}</span>
@@ -164,6 +214,13 @@ function launcherVerdict(input: RuleInput, expectHidden: boolean, visible: Widge
         }
       </table>
     </section>
+
+    @if (settings.isEmbedded) {
+      <section class="card embed-card">
+        <h3>Embedded chat <small>(step 9: close() should leave this spot empty)</small></h3>
+        <div class="live-chat-target"></div>
+      </section>
+    }
 
     <section class="card">
       <h3>Current settings <small>(a switch reloads the page)</small></h3>
@@ -200,6 +257,13 @@ function launcherVerdict(input: RuleInput, expectHidden: boolean, visible: Widge
   styles: `
     .lead { max-width: 75ch; font-size: 15px; }
     .lead code { word-break: normal; }
+    .setup-issue {
+      display: flex; gap: 12px; align-items: center; justify-content: space-between;
+      margin: 16px 0; padding: 10px 14px; border-radius: 8px; background: var(--warn-bg);
+    }
+    .setup-issue button { flex: none; }
+    /* The widget's chatPosition.bottom (20px) lifts the embed onto the heading. */
+    .embed-card .live-chat-target { margin-top: 28px; }
     .result {
       position: sticky; top: 50px; z-index: 1; box-shadow: 0 -16px 0 var(--bg); display: flex; gap: 12px; align-items: center;
       margin: 16px 0; padding: 10px 14px; border: 1px solid var(--border); border-left-width: 6px;
@@ -251,7 +315,12 @@ export class HideButtonPageComponent {
   });
   readonly path = computed(() => rulePath(this.input()));
   readonly diagram = computed(() => highlightedDiagram(this.path()));
-  readonly verdict = computed(() => launcherVerdict(this.input(), this.path().hidden, this.visible()));
+  readonly setupIssue = computed(() => setupIssue(this.settings, this.visible().rendered, performance.now()));
+  readonly verdict = computed<Verdict>(() =>
+    this.setupIssue()
+      ? { state: 'wait', expected: 'a widget build with #76891', text: 'Fix the setup warning above first.' }
+      : launcherVerdict(this.input(), this.path().hidden, this.visible()),
+  );
 
   readonly switches: { key: SwitchKey; label: string }[] = [
     { key: 'initialHideButton', label: 'Hide launcher until first open' },
@@ -300,6 +369,12 @@ export class HideButtonPageComponent {
       expect: 'Floating button visible at once: the visitor has a subscriber id.',
     },
     {
+      title: 'New-message toast while the chat is closed',
+      actions: [this.open, this.close],
+      hint: 'Needs a dialog (step 5). Close the chat, then ask an operator to reply.',
+      expect: 'Toast and unread counter appear with the button. × closes only the toast; the chat stays closed.',
+    },
+    {
       title: 'Auto open still works',
       actions: [this.startAction('Start with auto open', { autoOpen: true })],
       expect: 'Chat opens by itself. Close it: floating button visible.',
@@ -310,9 +385,9 @@ export class HideButtonPageComponent {
       expect: 'Hidden at start. open() works. Floating button visible after close().',
     },
     {
-      title: 'Embedded mode ignores the option',
-      actions: [this.startAction('Start embedded', { isEmbedded: true })],
-      expect: 'Chat renders inside the page, as before.',
+      title: 'Embedded mode has no launcher',
+      actions: [this.startAction('Start embedded', { isEmbedded: true }), this.close, this.open],
+      expect: 'Chat renders inside the page. close() empties the spot: no round button, toast or counter. open() brings it back.',
     },
     {
       title: 'Option off keeps old behavior',
@@ -320,6 +395,10 @@ export class HideButtonPageComponent {
       expect: 'Floating button visible at once.',
     },
   ];
+
+  applyFix(patch: Partial<HarnessSettings>): void {
+    applySettingsAndReload(patch);
+  }
 
   flip(key: SwitchKey): void {
     applySettingsAndReload({ [key]: !this.settings[key] });

@@ -9,7 +9,8 @@
   </head>
   <body>
     <app-root></app-root>
-    <!-- Embedded-mode mount point. The widget is injected by src/app/harness/widget-loader.ts -->
-    <div id="live-chat-target"></div>
+    <!-- Fallback embedded-mode mount point, for pages without their own .live-chat-target.
+         The widget is injected by src/app/harness/widget-loader.ts -->
+    <div class="live-chat-target"></div>
   </body>
 </html>

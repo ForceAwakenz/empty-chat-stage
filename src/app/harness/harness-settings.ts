@@ -11,13 +11,19 @@ export interface HarnessSettings {
   blockSessionStorage: boolean;
 }
 
+export const LOCAL_DEV_LOADER_SRC = 'http://localhost:8000/loader.js';
+
+/** Local dev reads bot config from the stage backend, so it needs a bot that exists there. */
+export const STAGE_BOT_ID = '691607822999db18700b52a0';
+
 export const LOADER_PRESETS = [
   { label: 'Prod CDN', src: 'https://cdn.pulse.is/livechat/loader.js' },
   { label: 'Stage S3', src: 'https://s3.eu-central-1.amazonaws.com/live-chat.sendpulse.stage/loader.js' },
-  { label: 'Local dev (yarn dev, :8000)', src: 'http://localhost:8000/loader.js' },
+  { label: 'Local dev (yarn dev, :8000)', src: LOCAL_DEV_LOADER_SRC },
 ];
 
-export const EMBEDDING_TARGET = '#live-chat-target';
+// The widget mounts into the first match: a page can place its own target above the fallback in index.html.
+export const EMBEDDING_TARGET = '.live-chat-target';
 
 // Not prefixed with "sp" so the "reset visitor" action never wipes it.
 const SETTINGS_KEY = 'chatStage.settings';
