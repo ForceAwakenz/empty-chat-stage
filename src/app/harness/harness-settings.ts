@@ -18,7 +18,6 @@ export const STAGE_BOT_ID = '691607822999db18700b52a0';
 
 export const LOADER_PRESETS = [
   { label: 'Prod CDN', src: 'https://cdn.pulse.is/livechat/loader.js' },
-  { label: 'Stage S3', src: 'https://s3.eu-central-1.amazonaws.com/live-chat.sendpulse.stage/loader.js' },
   { label: 'Local dev (yarn dev, :8000)', src: LOCAL_DEV_LOADER_SRC },
 ];
 
