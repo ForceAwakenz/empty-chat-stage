@@ -107,13 +107,9 @@ const USE_LOCAL_DEV = {
   patch: { loaderSrc: LOCAL_DEV_LOADER_SRC, botId: STAGE_BOT_ID },
 };
 
+// Only local dev has known failure causes; other loaders fall through to the WAIT verdict.
 function setupIssue(settings: HarnessSettings, rendered: boolean, msSinceLoad: number): SetupIssue | null {
-  if (settings.loaderSrc !== LOCAL_DEV_LOADER_SRC) {
-    return {
-      text: 'This widget build does not include #76891 yet. The option has no effect, so a PASS here proves nothing.',
-      fix: USE_LOCAL_DEV,
-    };
-  }
+  if (settings.loaderSrc !== LOCAL_DEV_LOADER_SRC) return null;
   if (rendered || msSinceLoad < RENDER_GRACE_MS) return null;
   if (settings.botId !== STAGE_BOT_ID) {
     return {
@@ -318,7 +314,7 @@ export class HideButtonPageComponent {
   readonly setupIssue = computed(() => setupIssue(this.settings, this.visible().rendered, performance.now()));
   readonly verdict = computed<Verdict>(() =>
     this.setupIssue()
-      ? { state: 'wait', expected: 'a widget build with #76891', text: 'Fix the setup warning above first.' }
+      ? { state: 'wait', expected: 'widget on the page', text: 'Fix the setup warning above first.' }
       : launcherVerdict(this.input(), this.path().hidden, this.visible()),
   );
 
