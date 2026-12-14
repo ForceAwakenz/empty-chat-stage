@@ -16,50 +16,49 @@ import {
   sbjsField,
 } from '../harness/traffic-cookies';
 
-type CheckState = 'pass' | 'fail' | 'wait';
+type ScenarioId = 'no-banner' | 'banner' | 'returning';
+type ResultState = 'pass' | 'fail' | 'wait' | 'idle';
+type StepId = 'start-no-banner' | 'call-no-banner' | 'start-banner' | 'menu-link' | 'reject' | 'accept' | 'call-again' | 'start-returning';
 
-interface Check {
-  name: string;
-  expected: string;
-  state: CheckState;
-  actual: string;
+interface StepResult {
+  state: ResultState;
+  text: string;
 }
 
-interface Outcome {
-  state: CheckState;
-  actual: string;
+interface Step {
+  id: StepId;
+  num: number;
+  action: string;
+  reloads: boolean;
+  run: () => void;
+  expect: string;
+}
+
+interface Scenario {
+  id: ScenarioId;
+  title: string;
+  about: string;
+  steps: Step[];
 }
 
 interface EnableCall {
   found: boolean;
-  pgsBefore: string | null;
-  pgsAfter: string | null;
+  counterBefore: string | null;
+  counterAfter: string | null;
 }
 
 interface LinkResult {
   noLink?: boolean;
   error?: string;
-  subscriberId?: string | null;
+  visitorCreated?: boolean;
   errors?: string[];
 }
 
-interface StepAction {
-  label: string;
-  reloads: boolean;
-  run: () => void;
-}
-
-interface Step {
-  title: string;
-  actions: StepAction[];
-  hint?: string;
-  expect: string;
-}
-
 const PAGE_PATH = '/traffic-cookies';
-const UTM_FIRST_VISIT = 'stage78655';
-const UTM_RETURNING = 'stage78655-returning';
-// Menu link handling is async (submitVariables); give it time before reading the result.
+// Each Start opens the page with its own utm_source, so the result shows which visit the cookies came from.
+const SOURCE_FIRST_VISIT = 'first-visit';
+const SOURCE_RETURNING = 'return-visit';
+// Menu link handling is async (it posts contact variables); give it time before reading the result.
 const LINK_SETTLE_MS = 2000;
 
 const SCENARIO_BASE: Partial<HarnessSettings> = {
@@ -74,10 +73,10 @@ const FLOW_DIAGRAM = `sequenceDiagram
   participant S as Site + cookie banner
   participant W as Widget
   S->>W: loader.js with data-traffic-source-cookies=false
-  W-->>S: spLiveChatLoaded, no sbjs_* cookies
+  W-->>S: spLiveChatLoaded, no tracking cookies
   V->>S: clicks Accept
   S->>W: sp.liveChat.enableTrafficSourceCookies()
-  W-->>V: 7 sbjs_* cookies, utm from current URL
+  W-->>V: 7 tracking cookies, source from current URL
   Note over S,W: Next page view: consent is stored
   W-->>S: spLiveChatLoaded
   S->>W: enableTrafficSourceCookies() again`;
@@ -103,16 +102,16 @@ const SITE_CODE = `<script src="https://cdn.pulse.is/livechat/loader.js"
   });
 </script>`;
 
-function wait(text: string): Outcome {
-  return { state: 'wait', actual: text };
+function result(state: ResultState, text: string): StepResult {
+  return { state, text };
 }
 
-function verdict(ok: boolean, actual: string): Outcome {
-  return { state: ok ? 'pass' : 'fail', actual };
+function check(ok: boolean, passText: string, failText: string): StepResult {
+  return ok ? result('pass', passText) : result('fail', failText);
 }
 
-function cookieSummary(names: string[]): string {
-  return names.length ? `${names.length}: ${names.join(', ')}` : '0';
+function cookieCount(count: number): string {
+  return count === 1 ? '1 tracking cookie' : `${count} tracking cookies`;
 }
 
 @Component({
@@ -122,77 +121,48 @@ function cookieSummary(names: string[]): string {
   template: `
     <h1>#78655: traffic source cookies wait for cookie consent</h1>
     <p class="lead">
-      With <code>data-traffic-source-cookies="false"</code> on the widget script, the widget sets no
-      <code>sbjs_*</code> cookies. The cookie banner on this page plays the site: Accept calls
-      <code>sp.liveChat.enableTrafficSourceCookies()</code>, and the widget then takes utm_* from the current URL.
-    </p>
-    <p class="muted">
-      Branch <code>ft-78655-lc_traffic_source_cookies_option</code>. A widget build without #78655 fails the opt-out
-      and <code>enable()</code> checks.
+      The widget remembers where a visitor came from (utm_*, referrer) in 7 <b>tracking cookies</b>
+      (<code>sbjs_*</code>). A site with a cookie banner adds <code>data-traffic-source-cookies="false"</code> to the
+      widget script: the widget then sets no tracking cookies until the banner's Accept calls
+      <code>sp.liveChat.enableTrafficSourceCookies()</code>.
     </p>
 
-    <section class="card">
-      <h3>Now <small>(refreshes every 1s)</small></h3>
-      <table class="kv">
-        <tr>
-          <th>Embed attribute</th>
-          <td>
-            @if (settings.trafficSourceCookiesOff) {
-              <code>data-traffic-source-cookies="false"</code> (opt-out)
-            } @else {
-              none (default: cookies at load)
-            }
-          </td>
-        </tr>
-        <tr><th>Cookie consent</th><td>{{ consent() ?? 'not answered' }}</td></tr>
-        <tr><th>URL <code>utm_source</code></th><td><code>{{ urlUtm ?? '—' }}</code></td></tr>
-        <tr><th><code>sbjs_*</code> cookies</th><td><code>{{ cookies().summary }}</code></td></tr>
-        <tr><th><code>sbjs_current</code> src</th><td><code>{{ cookies().source ?? '—' }}</code></td></tr>
-        <tr><th><code>sbjs_session</code> pgs</th><td><code>{{ cookies().pages ?? '—' }}</code></td></tr>
-      </table>
-    </section>
+    <div class="now" role="status">
+      <span><b>Scenario</b> {{ currentScenarioTitle }}</span>
+      <span><b>Consent</b> {{ consentLabel() }}</span>
+      <span><b>Tracking cookies</b> {{ cookies().count }}</span>
+      <span><b>Traffic source</b> {{ cookies().source ?? '—' }}</span>
+    </div>
 
-    <section class="card">
-      <h3>Checks</h3>
-      <table class="checks">
-        <tr><th>Check</th><th>Expected</th><th>Actual</th><th>Verdict</th></tr>
-        @for (check of checks(); track check.name) {
-          <tr>
-            <td>{{ check.name }}</td>
-            <td>{{ check.expected }}</td>
-            <td><code>{{ check.actual }}</code></td>
-            <td [class]="'verdict is-' + check.state">{{ check.state.toUpperCase() }}</td>
-          </tr>
-        }
-      </table>
-    </section>
-
-    <section class="card">
-      <h3>How to test</h3>
-      <p class="muted">Run the steps in order and watch the checks after each click. ↻ buttons reload the page.</p>
-      <table class="steps">
-        <tr><th></th><th>Do</th><th>Expect</th></tr>
-        @for (step of steps; track step.title; let i = $index) {
-          <tr>
-            <td class="num">{{ i + 1 }}</td>
-            <td>
-              <div class="step-title">{{ step.title }}</div>
-              <div class="step-actions">
-                @for (action of step.actions; track $index) {
-                  <button [class]="action.reloads ? 'act reload' : 'act api'" (click)="action.run()">
-                    {{ action.reloads ? '↻ ' : '' }}{{ action.label }}
-                  </button>
-                }
-              </div>
-              @if (step.hint) {
-                <div class="muted">{{ step.hint }}</div>
-              }
-            </td>
-            <td>{{ step.expect }}</td>
-          </tr>
-        }
-      </table>
-    </section>
+    @for (scenario of scenarios; track scenario.id) {
+      <section class="card scenario" [class.is-current]="scenario.id === currentScenario">
+        <h3>
+          {{ scenario.title }}
+          @if (scenario.id === currentScenario) {
+            <span class="tag">running</span>
+          }
+        </h3>
+        <p class="muted">{{ scenario.about }}</p>
+        <table class="steps">
+          <tr><th></th><th>Do</th><th>Expect</th><th>Result</th></tr>
+          @for (step of scenario.steps; track step.id) {
+            <tr>
+              <td class="num">{{ step.num }}</td>
+              <td>
+                <button [class]="step.reloads ? 'act reload' : 'act api'" (click)="step.run()">
+                  {{ step.reloads ? '↻ ' : '' }}{{ step.action }}
+                </button>
+              </td>
+              <td>{{ step.expect }}</td>
+              <td [class]="'res is-' + results()[step.id].state">
+                <b>{{ badge(results()[step.id].state) }}</b>
+                <span>{{ results()[step.id].text }}</span>
+              </td>
+            </tr>
+          }
+        </table>
+      </section>
+    }
 
     <section class="card">
       <h3>How a site controls it</h3>
@@ -200,10 +170,20 @@ function cookieSummary(names: string[]): string {
       <pre class="code">{{ siteCode }}</pre>
       <ul class="muted">
         <li>The guarded call does nothing before the widget loads. The <code>spLiveChatLoaded</code> listener covers that case.</li>
-        <li>Calling it again, or without the attribute, is a no-op.</li>
-        <li>Withdrawn consent does not delete <code>sbjs_*</code> cookies. The site must delete them itself.</li>
+        <li>Calling it again, or without the attribute, changes nothing.</li>
+        <li>Withdrawn consent does not delete the tracking cookies. The site must delete them itself.</li>
         <li>A message sent before Accept goes without utm_*. A later Accept does not resend it.</li>
       </ul>
+    </section>
+
+    <section class="card">
+      <h3>Tracking cookies now</h3>
+      <table class="kv">
+        <tr><th>Cookies (<code>sbjs_*</code>)</th><td><code>{{ cookies().names.join(', ') || 'none' }}</code></td></tr>
+        <tr><th>Traffic source (<code>src</code> in <code>sbjs_current</code>)</th><td><code>{{ cookies().source ?? '—' }}</code></td></tr>
+        <tr><th>Page-view counter (<code>pgs</code> in <code>sbjs_session</code>)</th><td><code>{{ cookies().counter ?? '—' }}</code></td></tr>
+        <tr><th>Embed attribute</th><td><code>{{ settings.trafficSourceCookiesOff ? 'data-traffic-source-cookies="false"' : 'none' }}</code></td></tr>
+      </table>
     </section>
 
     <div class="columns">
@@ -211,36 +191,49 @@ function cookieSummary(names: string[]): string {
       <app-event-log />
     </div>
 
-    @if (consent() === null) {
-      <aside class="consent-banner" role="dialog" aria-label="Cookie consent">
-        <b>This site uses cookies</b>
-        <span class="muted">Traffic source cookies help us know where you came from.</span>
-        <div class="actions">
-          <button (click)="accept()">Accept</button>
-          <button class="secondary" (click)="reject()">Reject</button>
-        </div>
-      </aside>
-    } @else {
-      <aside class="consent-chip">
-        Cookie consent: <b>{{ consent() }}</b>
-        <button class="link" (click)="forgetConsent()">change</button>
-      </aside>
+    @if (currentScenario !== 'no-banner') {
+      @if (consent() === null) {
+        <aside class="consent-banner" role="dialog" aria-label="Cookie consent">
+          <b>This site uses cookies</b>
+          <span class="muted">Traffic source cookies help us know where you came from.</span>
+          <div class="actions">
+            <button (click)="accept()">Accept</button>
+            <button class="secondary" (click)="reject()">Reject</button>
+          </div>
+        </aside>
+      } @else {
+        <aside class="consent-chip">
+          Cookie consent: <b>{{ consent() }}</b>
+          <button class="link" (click)="forgetConsent()">change</button>
+        </aside>
+      }
     }
   `,
   styles: `
     .lead { max-width: 75ch; font-size: 15px; }
     .lead code { word-break: normal; }
-    .verdict { font-weight: 700; letter-spacing: 0.04em; }
-    .verdict.is-pass { color: var(--pass); }
-    .verdict.is-fail { color: var(--fail); }
-    .verdict.is-wait { color: var(--muted); }
+    .now {
+      position: sticky; top: 50px; z-index: 1; display: flex; flex-wrap: wrap; gap: 4px 24px;
+      margin: 16px 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--surface); box-shadow: 0 -16px 0 var(--bg);
+    }
+    .now b { margin-right: 6px; color: var(--muted); font-weight: 600; }
+    .scenario.is-current { border-color: var(--accent); }
+    .tag {
+      margin-left: 8px; padding: 1px 8px; border-radius: 10px; background: var(--accent);
+      color: #fff; font-size: 11px; font-weight: 600; vertical-align: middle;
+    }
     .steps td { padding: 10px 8px; }
+    .steps th:nth-child(3), .steps td:nth-child(3) { width: 38%; }
+    .steps th:nth-child(4), .steps td:nth-child(4) { width: 30%; }
     .num { width: 24px; color: var(--muted); font-weight: 600; }
-    .step-title { font-weight: 600; }
-    .step-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
     .act { padding: 4px 10px; font-size: 13px; }
     .act.api { border-color: var(--border); background: var(--bg); color: var(--text); font-family: ui-monospace, monospace; }
     .act.reload { background: transparent; color: var(--accent); }
+    .res b { display: inline-block; min-width: 44px; letter-spacing: 0.04em; }
+    .res.is-pass b { color: var(--pass); }
+    .res.is-fail b { color: var(--fail); }
+    .res.is-wait b, .res.is-idle { color: var(--muted); }
     .code {
       margin: 12px 0; padding: 12px; overflow-x: auto; border: 1px solid var(--border); border-radius: 6px;
       background: var(--bg); font: 12px/1.5 ui-monospace, monospace;
@@ -262,15 +255,23 @@ export class TrafficCookiesPageComponent {
   private readonly hooks = inject(WidgetHooks);
 
   readonly settings = loadSettings();
-  readonly urlUtm = new URLSearchParams(location.search).get('utm_source');
+  readonly urlSource = new URLSearchParams(location.search).get('utm_source');
   readonly flowDiagram = FLOW_DIAGRAM;
   readonly siteCode = SITE_CODE;
 
+  readonly currentScenario: ScenarioId = !this.settings.trafficSourceCookiesOff
+    ? 'no-banner'
+    : cookieTimeline.consentAtLoad === 'accepted'
+      ? 'returning'
+      : 'banner';
+
   readonly consent = signal<CookieConsent>(readConsent());
+  private readonly done = signal<Set<StepId>>(new Set());
   private readonly enableCalls = signal<EnableCall[]>([]);
   private readonly linkResult = signal<LinkResult | null>(null);
+  private readonly cookiesAfterReject = signal<number | null>(null);
 
-  // Cookies are not reactive: re-read them on every inspector tick.
+  // Cookies are not reactive: re-read them on every inspector tick and after each action.
   readonly cookies = computed(() => {
     this.inspector.snapshot();
     this.consent();
@@ -278,135 +279,220 @@ export class TrafficCookiesPageComponent {
     const names = sbjsCookies().map((cookie) => cookie.name);
     return {
       names,
-      summary: cookieSummary(names),
+      count: names.length,
       source: sbjsField('sbjs_current', 'src'),
-      pages: sbjsField('sbjs_session', 'pgs'),
+      counter: sbjsField('sbjs_session', 'pgs'),
     };
   });
 
-  readonly checks = computed<Check[]>(() => {
-    const cookies = this.cookies();
-    const gate = this.gate();
-    const check = (name: string, expected: string, evaluate: () => Outcome): Check => ({
-      name,
-      expected,
-      ...(gate ?? evaluate()),
-    });
+  readonly consentLabel = computed(() =>
+    this.currentScenario === 'no-banner' ? 'no banner on this site' : (this.consent() ?? 'not answered yet'),
+  );
 
-    const common = [
-      check('Chat renders', 'widget panel on the page', () =>
-        verdict(this.inspector.snapshot().visible.rendered, this.inspector.snapshot().visible.rendered ? 'rendered' : 'missing'),
-      ),
-      check('enable() is available', 'function in both modes', () => {
-        const type = typeof window.sp?.liveChat?.enableTrafficSourceCookies;
-        return verdict(type === 'function', type);
-      }),
-      check('Repeat enable() keeps the page counter', 'sbjs_session pgs unchanged', () => this.repeatOutcome()),
-    ];
-
-    if (!this.settings.trafficSourceCookiesOff) {
-      return [
-        check('Default embed sets cookies at load', `sbjs_current at load, src=${this.urlUtm}`, () => {
-          const atLoad = cookieTimeline.atLoad;
-          if (!atLoad) return wait('spLiveChatLoaded has not fired yet.');
-          return verdict(
-            atLoad.includes('sbjs_current') && cookies.source === this.urlUtm,
-            `at load ${cookieSummary(atLoad)}; src=${cookies.source}`,
-          );
-        }),
-        ...common,
-      ];
-    }
-
-    if (cookieTimeline.consentAtLoad === 'accepted') {
-      return [
-        check('Stored consent starts cookies on load', `src=${this.urlUtm} without a click`, () =>
-          verdict(cookies.source === this.urlUtm, `${cookies.summary}; src=${cookies.source}`),
-        ),
-        ...common,
-      ];
-    }
-
-    return [
-      check('No sbjs_* before consent', '0 cookies until Accept', () => {
-        if (this.consent() === 'accepted') {
-          const atLoad = cookieTimeline.atLoad ?? [];
-          return verdict(atLoad.length === 0, `at load ${cookieSummary(atLoad)}`);
-        }
-        return verdict(cookies.names.length === 0, cookies.summary);
-      }),
-      check('Menu link works before consent', 'subscriber id set, no widget error', () => this.linkOutcome()),
-      check('Accept starts sbjs_*', `sbjs_current src=${this.urlUtm}`, () => {
-        if (this.consent() !== 'accepted') return wait('Click Accept in the cookie banner.');
-        return verdict(cookies.source === this.urlUtm, `${cookies.summary}; src=${cookies.source}`);
-      }),
-      ...common,
-    ];
-  });
-
-  private readonly defaultStart = this.startAction('Start default embed', false, null, UTM_FIRST_VISIT);
-  private readonly optOutStart = this.startAction('Start opt-out embed', true, null, UTM_FIRST_VISIT);
-  private readonly acceptAction: StepAction = { label: 'Accept', reloads: false, run: () => this.accept() };
-  private readonly repeatAction: StepAction = {
-    label: 'enableTrafficSourceCookies()',
-    reloads: false,
-    run: () => this.callEnable(),
-  };
-
-  readonly steps: Step[] = [
+  readonly scenarios: Scenario[] = [
     {
-      title: 'Default embed sets cookies at load',
-      actions: [this.defaultStart, this.repeatAction],
-      expect: '7 sbjs_* at load with src=stage78655. enable() exists; calling it keeps pgs.',
+      id: 'no-banner',
+      title: 'Site without a cookie banner',
+      about: 'Default embed, no attribute. The widget behaves as before #78655.',
+      steps: [
+        {
+          id: 'start-no-banner',
+          num: 1,
+          action: 'Start',
+          reloads: true,
+          run: () => this.start(false, null, SOURCE_FIRST_VISIT),
+          expect: `The widget sets its 7 tracking cookies right away. Traffic source: "${SOURCE_FIRST_VISIT}" (utm_source in this page's URL).`,
+        },
+        {
+          id: 'call-no-banner',
+          num: 2,
+          action: 'Call enableTrafficSourceCookies()',
+          reloads: false,
+          run: () => this.callEnable('call-no-banner'),
+          expect: 'Nothing changes: the cookies are already on. The site can call it on every page without harm.',
+        },
+      ],
     },
     {
-      title: 'Opt-out embed: no cookies before consent',
-      actions: [this.optOutStart],
-      expect: '0 sbjs_*. Cookie banner shown. Chat works.',
+      id: 'banner',
+      title: 'Site with a cookie banner',
+      about: 'Embed with data-traffic-source-cookies="false". The banner at the bottom plays the site.',
+      steps: [
+        {
+          id: 'start-banner',
+          num: 3,
+          action: 'Start',
+          reloads: true,
+          run: () => this.start(true, null, SOURCE_FIRST_VISIT),
+          expect: 'No tracking cookies. The cookie banner appears. The chat works.',
+        },
+        {
+          id: 'menu-link',
+          num: 4,
+          action: 'Click messenger menu link',
+          reloads: false,
+          run: () => this.clickMenuLink(),
+          expect: 'The link works before consent: the widget creates the visitor, no error. Still no tracking cookies.',
+        },
+        {
+          id: 'reject',
+          num: 5,
+          action: 'Reject',
+          reloads: false,
+          run: () => this.reject(),
+          expect: 'Still no tracking cookies.',
+        },
+        {
+          id: 'accept',
+          num: 6,
+          action: 'Accept',
+          reloads: false,
+          run: () => this.accept(),
+          expect: `The widget sets its 7 tracking cookies. Traffic source: "${SOURCE_FIRST_VISIT}".`,
+        },
+        {
+          id: 'call-again',
+          num: 7,
+          action: 'Call it again',
+          reloads: false,
+          run: () => this.callEnable('call-again'),
+          expect: 'Nothing changes: cookies stay, the page view is not counted twice.',
+        },
+      ],
     },
     {
-      title: 'Menu link works before consent',
-      actions: [{ label: 'Click messenger menu link', reloads: false, run: () => this.clickMenuLink() }],
-      hint: 'Opens the chat and clicks the menu bot_url link; the messenger tab is blocked.',
-      expect: 'Subscriber id created, no error in the event log. Still 0 sbjs_*.',
-    },
-    {
-      title: 'Reject keeps cookies off',
-      actions: [{ label: 'Reject', reloads: false, run: () => this.reject() }, { label: 'change', reloads: false, run: () => this.forgetConsent() }],
-      expect: 'Still 0 sbjs_*. "change" brings the banner back.',
-    },
-    {
-      title: 'Accept starts cookies',
-      actions: [this.acceptAction],
-      expect: '7 sbjs_* with src=stage78655 (taken from this URL).',
-    },
-    {
-      title: 'Site calls enable() again',
-      actions: [this.repeatAction],
-      expect: 'No-op: sbjs_session pgs unchanged.',
-    },
-    {
-      title: 'Returning visitor with stored consent',
-      actions: [this.startAction('Start returning visitor', true, 'accepted', UTM_RETURNING)],
-      hint: 'Clears sbjs_* and the visitor, keeps consent, opens the page with a new utm_source.',
-      expect: 'No banner. Cookies start on load by themselves: src=stage78655-returning.',
+      id: 'returning',
+      title: 'Returning visitor who accepted earlier',
+      about: 'Consent is stored. The site calls the method again on spLiveChatLoaded.',
+      steps: [
+        {
+          id: 'start-returning',
+          num: 8,
+          action: 'Start',
+          reloads: true,
+          run: () => this.start(true, 'accepted', SOURCE_RETURNING),
+          expect: `No banner. Tracking cookies start by themselves on load. Traffic source: "${SOURCE_RETURNING}".`,
+        },
+      ],
     },
   ];
 
+  readonly currentScenarioTitle = this.scenarios.find((scenario) => scenario.id === this.currentScenario)!.title;
+
+  readonly results = computed<Record<StepId, StepResult>>(() => {
+    const cookies = this.cookies();
+    this.done();
+    this.linkResult();
+    this.cookiesAfterReject();
+    return {
+      'start-no-banner': this.forScenario('no-banner', () => this.startNoBannerResult(cookies.source)),
+      'call-no-banner': this.forScenario('no-banner', () => this.repeatCallResult('call-no-banner')),
+      'start-banner': this.forScenario('banner', () => this.startBannerResult()),
+      'menu-link': this.forScenario('banner', () => this.menuLinkResult()),
+      reject: this.forScenario('banner', () => this.rejectResult()),
+      accept: this.forScenario('banner', () => this.acceptResult(cookies.count, cookies.source)),
+      'call-again': this.forScenario('banner', () => this.repeatCallResult('call-again')),
+      'start-returning': this.forScenario('returning', () => this.returningResult(cookies.count, cookies.source)),
+    };
+  });
+
+  badge(state: ResultState): string {
+    return state === 'idle' ? '—' : state.toUpperCase();
+  }
+
   accept(): void {
     this.setConsent('accepted');
+    this.markDone('accept');
     const found = enableTrafficSourceCookies();
     this.hooks.log(found ? 'Banner Accept: called enableTrafficSourceCookies()' : 'Banner Accept: method missing in this build');
   }
 
   reject(): void {
     this.setConsent('rejected');
+    this.markDone('reject');
     this.hooks.log('Banner Reject: no call to the widget');
+    setTimeout(() => this.cookiesAfterReject.set(sbjsCookies().length), 500);
   }
 
   forgetConsent(): void {
     this.setConsent(null);
-    this.hooks.log('Consent cleared. Existing sbjs_* cookies stay until the site deletes them.');
+    this.hooks.log('Consent cleared. Existing tracking cookies stay until the site deletes them.');
+  }
+
+  private forScenario(scenario: ScenarioId, evaluate: () => StepResult): StepResult {
+    if (scenario !== this.currentScenario) return result('idle', 'Click Start in this block.');
+    if (!this.inspector.snapshot().isLoaded) return result('wait', 'Widget is loading…');
+    if (this.urlSource === null || cookieTimeline.beforeLoad.length) {
+      return result('wait', 'Old cookies from an earlier visit: click Start.');
+    }
+    return evaluate();
+  }
+
+  private startNoBannerResult(source: string | null): StepResult {
+    const atLoad = cookieTimeline.atLoad;
+    if (!atLoad) return result('wait', 'Widget is loading…');
+    return check(
+      atLoad.includes('sbjs_current') && source === this.urlSource,
+      `${cookieCount(atLoad.length)} at load, source ${source}.`,
+      `${cookieCount(atLoad.length)} at load, source ${source ?? 'none'}.`,
+    );
+  }
+
+  private startBannerResult(): StepResult {
+    const atLoad = cookieTimeline.atLoad;
+    if (!atLoad) return result('wait', 'Widget is loading…');
+    const rendered = this.inspector.snapshot().visible.rendered;
+    return check(
+      atLoad.length === 0 && rendered,
+      'No tracking cookies at load, chat rendered.',
+      `${cookieCount(atLoad.length)} at load${rendered ? '' : ', chat not rendered'}.`,
+    );
+  }
+
+  private menuLinkResult(): StepResult {
+    const link = this.linkResult();
+    if (!link) return result('wait', 'Click the button before Accept.');
+    if (link.noLink) return result('wait', 'This bot has no messenger link in its menu.');
+    if (link.error) return result('fail', link.error);
+    const errors = link.errors ?? [];
+    if (errors.length) return result('fail', errors.join(' | '));
+    return check(!!link.visitorCreated, 'Visitor created, no error.', 'No visitor created.');
+  }
+
+  private rejectResult(): StepResult {
+    if (!this.isDone('reject')) return result('wait', 'Click Reject.');
+    const count = this.cookiesAfterReject();
+    if (count === null) return result('wait', 'Checking…');
+    return check(count === 0, 'Still no tracking cookies.', `${cookieCount(count)} after Reject.`);
+  }
+
+  private acceptResult(count: number, source: string | null): StepResult {
+    if (this.consent() !== 'accepted') return result('wait', 'Click Accept.');
+    return check(
+      source === this.urlSource,
+      `${cookieCount(count)}, source ${source}.`,
+      `${cookieCount(count)}, source ${source ?? 'none'}.`,
+    );
+  }
+
+  private repeatCallResult(step: StepId): StepResult {
+    if (!this.isDone(step)) return result('wait', 'Click the button.');
+    const call = this.enableCalls().at(-1)!;
+    if (!call.found) return result('fail', 'enableTrafficSourceCookies() does not exist in this widget build.');
+    if (call.counterBefore === null) return result('wait', 'No tracking cookies yet: do the step before first.');
+    return check(
+      call.counterBefore === call.counterAfter,
+      'Nothing changed.',
+      `The widget started again: page view counted twice (${call.counterBefore} → ${call.counterAfter}).`,
+    );
+  }
+
+  private returningResult(count: number, source: string | null): StepResult {
+    return check(
+      source === this.urlSource,
+      `No banner, ${cookieCount(count)}, source ${source}.`,
+      `${cookieCount(count)}, source ${source ?? 'none'}.`,
+    );
   }
 
   private setConsent(consent: CookieConsent): void {
@@ -414,46 +500,30 @@ export class TrafficCookiesPageComponent {
     this.consent.set(consent);
   }
 
-  private callEnable(): void {
-    const pgsBefore = sbjsField('sbjs_session', 'pgs');
+  private markDone(step: StepId): void {
+    this.done.update((done) => new Set(done).add(step));
+  }
+
+  private isDone(step: StepId): boolean {
+    return this.done().has(step);
+  }
+
+  private callEnable(step: StepId): void {
+    const counterBefore = sbjsField('sbjs_session', 'pgs');
     const found = enableTrafficSourceCookies();
-    const pgsAfter = sbjsField('sbjs_session', 'pgs');
-    this.enableCalls.update((calls) => [...calls, { found, pgsBefore, pgsAfter }]);
-    this.hooks.log(found ? `Called enableTrafficSourceCookies(): pgs ${pgsBefore} -> ${pgsAfter}` : 'enableTrafficSourceCookies() missing');
-  }
-
-  private gate(): Outcome | null {
-    if (!this.inspector.snapshot().isLoaded) return wait('Widget has not rendered yet.');
-    if (!this.urlUtm) return wait('No utm_source in the URL: start a scenario.');
-    if (cookieTimeline.beforeLoad.length) return wait('sbjs_* existed before the widget loaded: start a scenario.');
-    return null;
-  }
-
-  private repeatOutcome(): Outcome {
-    const call = this.enableCalls().at(-1);
-    if (!call) return wait('Click enableTrafficSourceCookies() once cookies exist.');
-    if (!call.found) return verdict(false, 'method missing');
-    if (call.pgsBefore === null) return wait('No sbjs_session yet: Accept first.');
-    return verdict(call.pgsBefore === call.pgsAfter, `pgs ${call.pgsBefore} -> ${call.pgsAfter}`);
-  }
-
-  private linkOutcome(): Outcome {
-    const result = this.linkResult();
-    if (!result) return wait('Click "Click messenger menu link" before Accept.');
-    if (result.noLink) return wait('This bot has no messenger (bot_url) link in its menu.');
-    if (result.error) return verdict(false, result.error);
-    const errors = result.errors ?? [];
-    return verdict(
-      !!result.subscriberId && errors.length === 0,
-      `subscriber ${result.subscriberId ? 'set' : 'missing'}${errors.length ? '; ' + errors.join(' | ') : ''}`,
+    const counterAfter = sbjsField('sbjs_session', 'pgs');
+    this.enableCalls.update((calls) => [...calls, { found, counterBefore, counterAfter }]);
+    this.markDone(step);
+    this.hooks.log(
+      found ? `Called enableTrafficSourceCookies(): page-view counter ${counterBefore} → ${counterAfter}` : 'enableTrafficSourceCookies() missing',
     );
   }
 
   private clickMenuLink(): void {
     const root = document.querySelector('sp-live-chat')?.shadowRoot;
-    if (!root) return this.linkResult.set({ error: 'widget not mounted' });
-    if (localStorage.getItem('spSubscriberId')) return this.linkResult.set({ error: 'visitor exists: start opt-out embed' });
-    if (this.consent() === 'accepted') return this.linkResult.set({ error: 'already accepted: start opt-out embed' });
+    if (!root) return this.linkResult.set({ error: 'Widget is not on the page.' });
+    if (localStorage.getItem('spSubscriberId')) return this.linkResult.set({ error: 'Visitor already exists: click Start again.' });
+    if (this.consent() === 'accepted') return this.linkResult.set({ error: 'Already accepted: click Start again.' });
 
     this.inspector.callApi('open');
     setTimeout(() => {
@@ -468,24 +538,18 @@ export class TrafficCookiesPageComponent {
 
       setTimeout(() => {
         this.linkResult.set({
-          subscriberId: localStorage.getItem('spSubscriberId'),
+          visitorCreated: !!localStorage.getItem('spSubscriberId'),
           errors: this.hooks.errors().slice(errorsBefore),
         });
       }, LINK_SETTLE_MS);
     }, 800);
   }
 
-  private startAction(label: string, optOut: boolean, consent: CookieConsent, utm: string): StepAction {
-    return {
-      label,
-      reloads: true,
-      run: () => {
-        saveSettings({ ...SCENARIO_BASE, trafficSourceCookiesOff: optOut });
-        saveConsent(consent);
-        clearSbjsCookies();
-        history.replaceState(null, '', `${PAGE_PATH}?utm_source=${utm}`);
-        this.inspector.resetVisitor();
-      },
-    };
+  private start(optOut: boolean, consent: CookieConsent, source: string): void {
+    saveSettings({ ...SCENARIO_BASE, trafficSourceCookiesOff: optOut });
+    saveConsent(consent);
+    clearSbjsCookies();
+    history.replaceState(null, '', `${PAGE_PATH}?utm_source=${source}`);
+    this.inspector.resetVisitor();
   }
 }
