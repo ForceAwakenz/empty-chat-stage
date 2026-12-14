@@ -56,6 +56,7 @@ import { WidgetStatePanelComponent } from '../harness/widget-state-panel.compone
         <li><a routerLink="/viber-link">#72959: Viber link opens wrong profile</a></li>
         <li><a routerLink="/history">#76642: dialog history disappears after WS reconnect</a></li>
         <li><a routerLink="/hide-button">#76891: hide floating button until first open</a></li>
+        <li><a routerLink="/traffic-cookies">#78655: traffic source cookies wait for cookie consent</a></li>
       </ul>
     </section>
 

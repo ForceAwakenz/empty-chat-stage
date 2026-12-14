@@ -27,6 +27,7 @@ export class WidgetHooks {
   readonly historyRequests = signal<HistoryRequest[]>([]);
   readonly offlineUntil = signal(0);
   readonly nextHistoryFailure = signal<HistoryFailure | null>(null);
+  readonly errors = signal<string[]>([]);
 
   readonly sessionStorageBlocked: boolean;
 
@@ -35,6 +36,7 @@ export class WidgetHooks {
 
     this.patchWebSocket();
     this.patchFetch();
+    this.captureErrors();
     if (settings.blockSessionStorage) this.blockSessionStorage();
     if (settings.simulateMobile) this.fakeMobileUserAgent();
   }
@@ -142,6 +144,23 @@ export class WidgetHooks {
   private recordHistory(result: string): void {
     this.historyRequests.update((requests) => [{ time: new Date(), result }, ...requests]);
     this.log(`History request: ${result}`);
+  }
+
+  // The widget swallows some errors into console.error, so a page can only see them here.
+  private captureErrors(): void {
+    const nativeError = console.error.bind(console);
+    console.error = (...args: unknown[]) => {
+      this.recordError(args.map(String).join(' '));
+      nativeError(...args);
+    };
+    window.addEventListener('unhandledrejection', (event) =>
+      this.recordError(`Unhandled rejection: ${event.reason?.message ?? event.reason}`),
+    );
+  }
+
+  private recordError(text: string): void {
+    this.errors.update((errors) => [...errors, text]);
+    this.log(`Error: ${text}`);
   }
 
   private blockSessionStorage(): void {

@@ -1,4 +1,5 @@
 import { EMBEDDING_TARGET, HarnessSettings } from './harness-settings';
+import { installConsentBridge } from './traffic-cookies';
 
 declare global {
   interface Window {
@@ -8,6 +9,7 @@ declare global {
         open?(): void;
         close?(): void;
         toggle?(): void;
+        enableTrafficSourceCookies?(): void;
       };
     };
     oSpP?: Record<string, string>;
@@ -15,6 +17,8 @@ declare global {
 }
 
 export function loadWidget(settings: HarnessSettings): void {
+  installConsentBridge();
+
   document.addEventListener('spLiveChatLoaded', () => {
     window.sp?.liveChat?.config({
       primaryColor: '#f3038a',
@@ -39,6 +43,7 @@ export function loadWidget(settings: HarnessSettings): void {
   script.dataset['liveChatId'] = settings.botId;
   script.dataset['isEmbedded'] = String(settings.isEmbedded);
   if (settings.isEmbedded) script.dataset['embeddingTarget'] = EMBEDDING_TARGET;
+  if (settings.trafficSourceCookiesOff) script.dataset['trafficSourceCookies'] = 'false';
 
   document.body.appendChild(script);
 }
