@@ -30,12 +30,13 @@ export function sbjsField(cookieName: string, field: string): string | null {
   return match ? match[1] : null;
 }
 
-// sourcebuster sets the cookies on the parent domain (".localhost"), so clear both forms.
+// sourcebuster sets domain cookies on the host without "www.", so clear every form it may have used.
 export function clearSbjsCookies(): void {
   const expired = '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+  const domains = new Set([location.hostname, location.hostname.replace(/^www\./, '')]);
   sbjsCookies().forEach((cookie) => {
     document.cookie = cookie.name + expired;
-    document.cookie = `${cookie.name}${expired}; domain=${location.hostname}`;
+    domains.forEach((domain) => (document.cookie = `${cookie.name}${expired}; domain=${domain}`));
   });
 }
 

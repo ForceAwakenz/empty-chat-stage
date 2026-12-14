@@ -1,12 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import {
-  applySettingsAndReload,
-  HarnessSettings,
-  loadSettings,
-  LOCAL_DEV_LOADER_SRC,
-  saveSettings,
-  STAGE_BOT_ID,
-} from '../harness/harness-settings';
+import { HarnessSettings, loadSettings, saveSettings } from '../harness/harness-settings';
 import { WidgetInspector } from '../harness/widget-inspector.service';
 import { WidgetHooks } from '../harness/widget-hooks';
 import { WidgetStatePanelComponent } from '../harness/widget-state-panel.component';
@@ -44,6 +37,7 @@ interface EnableCall {
 }
 
 interface LinkResult {
+  noLink?: boolean;
   error?: string;
   subscriberId?: string | null;
   errors?: string[];
@@ -65,7 +59,6 @@ interface Step {
 const PAGE_PATH = '/traffic-cookies';
 const UTM_FIRST_VISIT = 'stage78655';
 const UTM_RETURNING = 'stage78655-returning';
-const RENDER_GRACE_MS = 5000;
 // Menu link handling is async (submitVariables); give it time before reading the result.
 const LINK_SETTLE_MS = 2000;
 
@@ -134,15 +127,9 @@ function cookieSummary(names: string[]): string {
       <code>sp.liveChat.enableTrafficSourceCookies()</code>, and the widget then takes utm_* from the current URL.
     </p>
     <p class="muted">
-      Branch <code>ft-78655-lc_traffic_source_cookies_option</code>: run <code>yarn dev</code> there and use Local dev.
+      Branch <code>ft-78655-lc_traffic_source_cookies_option</code>. A widget build without #78655 fails the opt-out
+      and <code>enable()</code> checks.
     </p>
-
-    @if (setupIssue(); as issue) {
-      <div class="setup-issue" role="alert">
-        <span>{{ issue }}</span>
-        <button (click)="useLocalDev()">↻ Use Local dev + stage bot</button>
-      </div>
-    }
 
     <section class="card">
       <h3>Now <small>(refreshes every 1s)</small></h3>
@@ -243,11 +230,6 @@ function cookieSummary(names: string[]): string {
   styles: `
     .lead { max-width: 75ch; font-size: 15px; }
     .lead code { word-break: normal; }
-    .setup-issue {
-      display: flex; gap: 12px; align-items: center; justify-content: space-between;
-      margin: 16px 0; padding: 10px 14px; border-radius: 8px; background: var(--warn-bg);
-    }
-    .setup-issue button { flex: none; }
     .verdict { font-weight: 700; letter-spacing: 0.04em; }
     .verdict.is-pass { color: var(--pass); }
     .verdict.is-fail { color: var(--fail); }
@@ -300,17 +282,6 @@ export class TrafficCookiesPageComponent {
       source: sbjsField('sbjs_current', 'src'),
       pages: sbjsField('sbjs_session', 'pgs'),
     };
-  });
-
-  readonly setupIssue = computed(() => {
-    const rendered = this.inspector.snapshot().isLoaded;
-    if (this.settings.loaderSrc !== LOCAL_DEV_LOADER_SRC || this.settings.botId !== STAGE_BOT_ID) {
-      return 'This feature is only in the branch build. Use Local dev with the stage bot (its menu has a Telegram link).';
-    }
-    if (!rendered && performance.now() > RENDER_GRACE_MS) {
-      return 'Widget did not render. Run yarn dev in onlinechats_client on the ft-78655 branch: it serves the widget on :8000.';
-    }
-    return null;
   });
 
   readonly checks = computed<Check[]>(() => {
@@ -395,7 +366,7 @@ export class TrafficCookiesPageComponent {
     },
     {
       title: 'Menu link works before consent',
-      actions: [{ label: 'Click Telegram menu link', reloads: false, run: () => this.clickMenuLink() }],
+      actions: [{ label: 'Click messenger menu link', reloads: false, run: () => this.clickMenuLink() }],
       hint: 'Opens the chat and clicks the menu bot_url link; the messenger tab is blocked.',
       expect: 'Subscriber id created, no error in the event log. Still 0 sbjs_*.',
     },
@@ -438,10 +409,6 @@ export class TrafficCookiesPageComponent {
     this.hooks.log('Consent cleared. Existing sbjs_* cookies stay until the site deletes them.');
   }
 
-  useLocalDev(): void {
-    applySettingsAndReload({ loaderSrc: LOCAL_DEV_LOADER_SRC, botId: STAGE_BOT_ID });
-  }
-
   private setConsent(consent: CookieConsent): void {
     saveConsent(consent);
     this.consent.set(consent);
@@ -456,7 +423,6 @@ export class TrafficCookiesPageComponent {
   }
 
   private gate(): Outcome | null {
-    if (this.setupIssue()) return wait('Fix the setup warning first.');
     if (!this.inspector.snapshot().isLoaded) return wait('Widget has not rendered yet.');
     if (!this.urlUtm) return wait('No utm_source in the URL: start a scenario.');
     if (cookieTimeline.beforeLoad.length) return wait('sbjs_* existed before the widget loaded: start a scenario.');
@@ -473,7 +439,8 @@ export class TrafficCookiesPageComponent {
 
   private linkOutcome(): Outcome {
     const result = this.linkResult();
-    if (!result) return wait('Click "Click Telegram menu link" before Accept.');
+    if (!result) return wait('Click "Click messenger menu link" before Accept.');
+    if (result.noLink) return wait('This bot has no messenger (bot_url) link in its menu.');
     if (result.error) return verdict(false, result.error);
     const errors = result.errors ?? [];
     return verdict(
@@ -491,7 +458,7 @@ export class TrafficCookiesPageComponent {
     this.inspector.callApi('open');
     setTimeout(() => {
       const link = root.querySelector<HTMLAnchorElement>('a.btn.bot_url');
-      if (!link) return this.linkResult.set({ error: 'no bot_url link in the widget menu (bot config)' });
+      if (!link) return this.linkResult.set({ noLink: true });
 
       // Let the widget handle the click, but do not open the messenger tab.
       root.addEventListener('click', (event) => event.preventDefault(), { capture: true, once: true });
