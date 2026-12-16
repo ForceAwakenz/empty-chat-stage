@@ -66,6 +66,7 @@ const SCENARIO_BASE: Partial<HarnessSettings> = {
   initialHideButton: false,
   isEmbedded: false,
   simulateMobile: false,
+  consentRequired: false,
 };
 
 const FLOW_DIAGRAM = `sequenceDiagram

@@ -10,6 +10,7 @@ export interface HarnessSettings {
   simulateMobile: boolean;
   blockSessionStorage: boolean;
   trafficSourceCookiesOff: boolean;
+  consentRequired: boolean;
 }
 
 export const LOCAL_DEV_LOADER_SRC = 'http://localhost:8000/loader.js';
@@ -38,6 +39,7 @@ const DEFAULT_SETTINGS: HarnessSettings = {
   simulateMobile: false,
   blockSessionStorage: false,
   trafficSourceCookiesOff: false,
+  consentRequired: false,
 };
 
 export function loadSettings(): HarnessSettings {

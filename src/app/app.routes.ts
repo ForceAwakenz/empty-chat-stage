@@ -5,6 +5,7 @@ import { ViberLinkPageComponent } from './pages/viber-link-page.component';
 import { HistoryPageComponent } from './pages/history-page.component';
 import { HideButtonPageComponent } from './pages/hide-button-page.component';
 import { TrafficCookiesPageComponent } from './pages/traffic-cookies-page.component';
+import { StorageConsentPageComponent } from './pages/storage-consent-page.component';
 
 export const routes: Routes = [
   { path: '', component: SetupPageComponent, title: 'Setup' },
@@ -14,5 +15,6 @@ export const routes: Routes = [
   { path: 'history', component: HistoryPageComponent, title: '#76642 History' },
   { path: 'hide-button', component: HideButtonPageComponent, title: '#76891 Hide button' },
   { path: 'traffic-cookies', component: TrafficCookiesPageComponent, title: '#78655 Traffic cookies' },
+  { path: 'storage-consent', component: StorageConsentPageComponent, title: '#78655 Storage consent' },
   { path: '**', redirectTo: '' },
 ];

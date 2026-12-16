@@ -1,5 +1,6 @@
 import { EMBEDDING_TARGET, HarnessSettings } from './harness-settings';
 import { installConsentBridge } from './traffic-cookies';
+import { installStorageConsentBridge } from './storage-consent';
 
 declare global {
   interface Window {
@@ -10,6 +11,7 @@ declare global {
         close?(): void;
         toggle?(): void;
         enableTrafficSourceCookies?(): void;
+        grantConsent?(): void;
       };
     };
     oSpP?: Record<string, string>;
@@ -17,7 +19,9 @@ declare global {
 }
 
 export function loadWidget(settings: HarnessSettings): void {
-  installConsentBridge();
+  installStorageConsentBridge(settings.consentRequired);
+  // The new widget build aliases enableTrafficSourceCookies() to grantConsent(): one grant path per embed.
+  if (!settings.consentRequired) installConsentBridge();
 
   document.addEventListener('spLiveChatLoaded', () => {
     window.sp?.liveChat?.config({
@@ -44,6 +48,7 @@ export function loadWidget(settings: HarnessSettings): void {
   script.dataset['isEmbedded'] = String(settings.isEmbedded);
   if (settings.isEmbedded) script.dataset['embeddingTarget'] = EMBEDDING_TARGET;
   if (settings.trafficSourceCookiesOff) script.dataset['trafficSourceCookies'] = 'false';
+  if (settings.consentRequired) script.dataset['consentRequired'] = 'true';
 
   document.body.appendChild(script);
 }
