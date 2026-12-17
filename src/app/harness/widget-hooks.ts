@@ -17,6 +17,13 @@ const MOBILE_USER_AGENT =
 
 export type HistoryFailure = 'network-error' | 'malformed-response';
 
+/** Return false to keep a frame the widget sends from reaching the backend. */
+export type OutgoingFrameFilter = (data: unknown) => boolean;
+export type IncomingFrameListener = (data: unknown) => void;
+
+// The widget opens its socket with this sub-protocol; other sockets (livereload) do not.
+const WIDGET_PROTOCOL = 'sp.v1';
+
 /**
  * Patches browser APIs the widget uses, so test pages can break the network
  * on purpose. Must be installed before the widget bundle loads.
@@ -24,6 +31,10 @@ export type HistoryFailure = 'network-error' | 'malformed-response';
 export class WidgetHooks {
   readonly events = signal<HarnessEvent[]>([]);
   readonly sockets = signal<WebSocket[]>([]);
+  /** The newest socket the widget opened, or null before the first one. */
+  widgetSocket: WebSocket | null = null;
+  readonly outgoingFilters: OutgoingFrameFilter[] = [];
+  readonly incomingListeners: IncomingFrameListener[] = [];
   readonly historyRequests = signal<HistoryRequest[]>([]);
   readonly offlineUntil = signal(0);
   readonly nextHistoryFailure = signal<HistoryFailure | null>(null);
@@ -74,14 +85,29 @@ export class WidgetHooks {
     class TrackedWebSocket extends NativeWebSocket {
       constructor(url: string | URL, protocols?: string | string[]) {
         super(url, protocols);
-        hooks.trackSocket(this);
+        hooks.trackSocket(this, protocols);
+      }
+
+      override send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
+        if (hooks.allowOutgoing(this, data)) super.send(data);
       }
     }
 
     window.WebSocket = TrackedWebSocket;
   }
 
-  private trackSocket(ws: WebSocket): void {
+  private allowOutgoing(ws: WebSocket, data: unknown): boolean {
+    if (ws !== this.widgetSocket) return true;
+    // Every filter sees every frame: a filter can also be a recorder.
+    return this.outgoingFilters.map((filter) => filter(data)).every(Boolean);
+  }
+
+  private trackSocket(ws: WebSocket, protocols?: string | string[]): void {
+    if ([protocols ?? []].flat().includes(WIDGET_PROTOCOL)) {
+      this.widgetSocket = ws;
+      ws.addEventListener('message', (event) => this.incomingListeners.forEach((listener) => listener(event.data)));
+    }
+
     this.sockets.update((sockets) => [...sockets, ws]);
     this.log(`WS #${this.sockets().length} connecting`);
     const id = this.sockets().length;
